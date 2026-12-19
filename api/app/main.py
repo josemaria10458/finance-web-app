@@ -13,7 +13,8 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from . import cartera, morningstar, trade_republic, valoracion, yahoo
+from . import analisis_ia, cartera, morningstar, trade_republic, valoracion, yahoo
+from .analisis_ia import AnalisisError
 from .cartera import CarteraError
 from .config import BASE_CURRENCY, CORS_ORIGINS, TR_ENABLED
 from .trade_republic import TradeRepublicError
@@ -49,6 +50,7 @@ async def health() -> dict[str, Any]:
         "ok": True,
         "divisaBase": BASE_CURRENCY,
         "tradeRepublic": TR_ENABLED,
+        "analisisIa": analisis_ia.configurado(),
     }
 
 
@@ -255,6 +257,31 @@ async def valuation(identificador: str) -> dict[str, Any]:
         return await valoracion.analisis(simbolo)
     except ValoracionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except YahooError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/analysis/{identificador}")
+async def analysis(identificador: str) -> dict[str, Any]:
+    """Análisis de una acción con ChatGPT.
+
+    Es POST porque cada llamada nueva cuesta dinero: así ningún navegador ni
+    proxy la repite por su cuenta. El prompt lo arma el servidor; aquí solo
+    llega el activo.
+    """
+    try:
+        analisis_ia.exigir_configuracion()
+        identificador = identificador.strip()
+        simbolo = identificador
+        if len(identificador) == 12 and identificador[:2].isalpha():
+            resuelto = await yahoo.resolver_isin(identificador.upper())
+            if resuelto is None:
+                raise HTTPException(status_code=404, detail="Activo no encontrado")
+            simbolo = str(resuelto["simbolo"])
+
+        return await analisis_ia.analizar(simbolo)
+    except AnalisisError as exc:
+        raise HTTPException(status_code=exc.estado, detail=str(exc)) from exc
     except YahooError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 

@@ -18,3 +18,9 @@ services:
       # si prefieres que el servidor no acepte credenciales.
       - key: TR_ENABLED
         value: "true"
+      # Análisis de acciones con ChatGPT. Los dos valores se rellenan en el panel
+      # de Render (sync: false): la clave no debe estar nunca en el repositorio.
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        sync: false

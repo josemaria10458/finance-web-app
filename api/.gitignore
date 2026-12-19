@@ -2,3 +2,7 @@
 __pycache__/
 *.pyc
 _probe.py
+
+# Claves y configuración local (OPENAI_API_KEY...): nunca al repositorio
+.env
+.env.*

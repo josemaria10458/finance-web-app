@@ -11,6 +11,7 @@ import {
   Chart,
   ChartConfiguration,
   ChartType,
+  Plugin,
   registerables,
 } from 'chart.js';
 
@@ -67,6 +68,8 @@ export class ChartPanelComponent implements AfterViewInit, OnDestroy {
   readonly type = input.required<ChartType>();
   readonly config = input.required<ChartConfiguration['data']>();
   readonly options = input<ChartConfiguration['options']>({});
+  /** Plugins propios de este gráfico (p. ej. para escribir cifras sobre las barras). */
+  readonly plugins = input<Plugin[]>([]);
 
   @ViewChild('canvas', { static: true })
   canvas!: ElementRef<HTMLCanvasElement>;
@@ -80,6 +83,7 @@ export class ChartPanelComponent implements AfterViewInit, OnDestroy {
       this.type();
       this.config();
       this.options();
+      this.plugins();
       if (this.ready) {
         this.render();
       }
@@ -139,6 +143,7 @@ export class ChartPanelComponent implements AfterViewInit, OnDestroy {
       type: this.type(),
       data,
       options: baseOptions,
+      plugins: this.plugins(),
     });
   }
 }

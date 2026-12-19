@@ -1,0 +1,156 @@
+<ng-template #segmentos let-lista>
+  @for (s of lista; track $index) {
+    @if (s.url) {
+      <a
+        [href]="s.url"
+        [class.neg]="s.negrita"
+        [class.cur]="s.cursiva"
+        target="_blank"
+        rel="noopener noreferrer"
+        >{{ s.texto }}</a
+      >
+    } @else {
+      <span [class.neg]="s.negrita" [class.cur]="s.cursiva">{{ s.texto }}</span>
+    }
+  }
+</ng-template>
+
+<section class="analisis-ia" aria-label="Análisis con ChatGPT">
+  <header class="cabecera">
+    <div>
+      <h3>Análisis con ChatGPT</h3>
+      <p class="sub">
+        Tesis de inversión a 3-5 años: al abrir la ficha, ChatGPT investiga en
+        internet las cuentas de unos diez ejercicios, el consenso de analistas y los
+        comparables, y los datos se pintan en gráficos. Solo se envían a OpenAI el
+        nombre y el ticker de la acción (con su cotización en Yahoo Finance), nunca
+        tus operaciones ni tu cartera.
+      </p>
+    </div>
+
+    @if (resultado()) {
+      <button class="btn-ghost" type="button" (click)="ocultar()">
+        <mat-icon>visibility_off</mat-icon>
+        Ocultar
+      </button>
+    } @else {
+      <button
+        class="btn-primary"
+        type="button"
+        [disabled]="cargando()"
+        (click)="analizar()"
+      >
+        <mat-icon [class.spin]="cargando()">{{
+          cargando() ? 'sync' : 'auto_awesome'
+        }}</mat-icon>
+        {{ cargando() ? 'Analizando…' : error() ? 'Reintentar' : 'Hacer análisis' }}
+      </button>
+    }
+  </header>
+
+  @if (cargando()) {
+    <p class="estado" role="status">
+      ChatGPT está investigando y redactando el análisis. Puede tardar varios
+      minutos: no cierres esta pantalla.
+    </p>
+  }
+
+  @if (error(); as err) {
+    <p class="estado error" role="alert">{{ err }}</p>
+  }
+
+  @if (resultado(); as r) {
+    <article class="texto">
+      @for (b of bloques(); track $index) {
+        @if (b.tipo === 'titulo') {
+          @if (b.nivel <= 2) {
+            <h4>
+              <ng-container
+                *ngTemplateOutlet="segmentos; context: { $implicit: b.segmentos }"
+              />
+            </h4>
+          } @else {
+            <h5>
+              <ng-container
+                *ngTemplateOutlet="segmentos; context: { $implicit: b.segmentos }"
+              />
+            </h5>
+          }
+        } @else if (b.tipo === 'graficos') {
+          <app-graficos-ia [secciones]="b.secciones" />
+        } @else if (b.tipo === 'codigo') {
+          <pre class="codigo">{{ b.texto }}</pre>
+        } @else if (b.tipo === 'lista') {
+          <ul>
+            @for (item of b.items; track $index) {
+              <li>
+                <ng-container
+                  *ngTemplateOutlet="segmentos; context: { $implicit: item }"
+                />
+              </li>
+            }
+          </ul>
+        } @else if (b.tipo === 'tabla') {
+          <div class="tabla-wrap">
+            <table>
+              @if (b.cabecera.length) {
+                <thead>
+                  <tr>
+                    @for (celda of b.cabecera; track $index) {
+                      <th>
+                        <ng-container
+                          *ngTemplateOutlet="segmentos; context: { $implicit: celda }"
+                        />
+                      </th>
+                    }
+                  </tr>
+                </thead>
+              }
+              <tbody>
+                @for (fila of b.filas; track $index) {
+                  <tr>
+                    @for (celda of fila; track $index) {
+                      <td>
+                        <ng-container
+                          *ngTemplateOutlet="segmentos; context: { $implicit: celda }"
+                        />
+                      </td>
+                    }
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        } @else {
+          <p>
+            <ng-container
+              *ngTemplateOutlet="segmentos; context: { $implicit: b.segmentos }"
+            />
+          </p>
+        }
+      }
+    </article>
+
+    @if (r.fuentes.length) {
+      <details class="fuentes">
+        <summary>Fuentes consultadas ({{ r.fuentes.length }})</summary>
+        <ol>
+          @for (f of r.fuentes; track f.url) {
+            <li>
+              <a [href]="f.url" target="_blank" rel="noopener noreferrer">{{
+                f.titulo
+              }}</a>
+            </li>
+          }
+        </ol>
+      </details>
+    }
+
+    <p class="aviso">
+      Generado por {{ r.modelo }} el {{ r.generadoEn | date: 'dd/MM/yyyy HH:mm' }}.
+      Es un resumen automático: puede contener errores o cifras desactualizadas y no
+      es consejo de inversión. Contrasta las cifras con las fuentes antes de tomar
+      decisiones.
+    </p>
+  }
+</section>

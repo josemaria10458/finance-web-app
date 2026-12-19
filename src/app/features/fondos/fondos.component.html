@@ -288,6 +288,7 @@
       }
 
       @if (f.yahoo.tipo === 'EQUITY') {
+        <app-analisis-ia [simbolo]="f.simbolo" />
         <app-valoracion [simbolo]="f.simbolo" />
       }
     </section>

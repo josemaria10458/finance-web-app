@@ -83,6 +83,25 @@ export interface FichaInstrumento {
   morningstar: DatosMorningstar;
 }
 
+export interface FuenteAnalisis {
+  titulo: string;
+  url: string;
+}
+
+/** Análisis de una acción redactado por ChatGPT en el servidor. */
+export interface AnalisisIA {
+  simbolo: string;
+  nombre: string;
+  /** Modelo de OpenAI que lo generó. */
+  modelo: string;
+  /** Markdown: títulos, listas, tablas, **negrita**, *cursiva* y enlaces. */
+  texto: string;
+  /** Páginas que consultó el modelo al investigar (solo http/https). */
+  fuentes: FuenteAnalisis[];
+  /** Fecha ISO de cuando se generó; un análisis reciente se reutiliza unas horas. */
+  generadoEn: string;
+}
+
 export interface PuntoHistorico {
   /** Epoch en segundos. */
   t: number;

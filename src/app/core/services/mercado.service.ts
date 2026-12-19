@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import {
+  AnalisisIA,
   AnalisisValoracion,
   Cotizacion,
   FichaInstrumento,
@@ -73,6 +74,22 @@ export class MercadoService {
       firstValueFrom(
         this.http.get<AnalisisValoracion>(
           `${this.base}/valuation/${encodeURIComponent(identificador)}`
+        )
+      )
+    );
+  }
+
+  /**
+   * Análisis de una acción con ChatGPT. Solo se manda el identificador: el
+   * servidor arma el prompt con sus datos y es el único que tiene la clave de
+   * OpenAI. Puede tardar un minuto, y es POST porque cada llamada nueva cuesta.
+   */
+  async analizarConIA(identificador: string): Promise<AnalisisIA> {
+    return this.pedir<AnalisisIA>(() =>
+      firstValueFrom(
+        this.http.post<AnalisisIA>(
+          `${this.base}/analysis/${encodeURIComponent(identificador)}`,
+          {}
         )
       )
     );

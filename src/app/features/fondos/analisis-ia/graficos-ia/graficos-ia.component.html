@@ -1,0 +1,72 @@
+<ng-template #tabla let-t>
+  <figure class="tabla">
+    @if (t.titulo) {
+      <figcaption>{{ t.titulo }}</figcaption>
+    }
+    <div class="tabla-wrap">
+      <table>
+        <thead>
+          <tr>
+            @for (c of t.columnas; track $index) {
+              <th scope="col">{{ c }}</th>
+            }
+          </tr>
+        </thead>
+        <tbody>
+          @for (fila of t.filas; track $index; let i = $index) {
+            <tr>
+              @for (celda of fila; track $index; let j = $index) {
+                @if (j === 0 && t.conNombreFila) {
+                  <th scope="row">{{ celda }}</th>
+                } @else {
+                  <td [style.background-color]="fondo(t, i, j)">{{ celda }}</td>
+                }
+              }
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  </figure>
+</ng-template>
+
+@for (v of vistas(); track $index) {
+  <section class="seccion">
+    @if (!v.graficos.length && v.seccion.titulo) {
+      <h5>{{ v.seccion.titulo }}</h5>
+    }
+
+    @if (v.graficos.length) {
+      <div class="rejilla" [class.pequenos]="v.pequenos">
+        @for (g of v.graficos; track $index) {
+          <app-chart-panel
+            [title]="g.titulo"
+            [type]="g.tipo"
+            [config]="g.datos"
+            [options]="g.opciones"
+            [plugins]="g.plugins"
+          />
+        }
+      </div>
+    }
+
+    @for (t of v.seccion.tablas; track $index) {
+      <ng-container *ngTemplateOutlet="tabla; context: { $implicit: t }" />
+    }
+
+    @for (n of v.seccion.notas; track $index) {
+      <p class="nota">{{ n }}</p>
+    }
+
+    @if (v.seccion.datos; as d) {
+      @if (v.graficos.length) {
+        <details class="datos">
+          <summary>Ver los datos en tabla</summary>
+          <ng-container *ngTemplateOutlet="tabla; context: { $implicit: d }" />
+        </details>
+      } @else {
+        <ng-container *ngTemplateOutlet="tabla; context: { $implicit: d }" />
+      }
+    }
+  </section>
+}
