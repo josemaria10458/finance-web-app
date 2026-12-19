@@ -24,3 +24,7 @@ services:
         sync: false
       - key: OPENAI_MODEL
         sync: false
+      # Respaldo cuando Yahoo no trae datos (opcional). Clave gratuita de
+      # https://twelvedata.com; sin ella se usan solo las fuentes sin clave.
+      - key: TWELVEDATA_API_KEY
+        sync: false

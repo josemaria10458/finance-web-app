@@ -1,12 +1,14 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, computed, inject } from '@angular/core';
 import * as XLSX from 'xlsx';
 import {
   GastoInput,
   IngresoInput,
   OperacionBolsaInput,
   RangoImportacion,
+  ResumenImportacion,
 } from '../models';
 import { parseFlexibleDate } from '../utils/date.utils';
+import { fusionarRango, rangoDeFechas } from '../utils/rango-importacion.utils';
 import { clasificarGastoExcel, contarColumnasGastoExcel, esColumnaGastoExcel } from '../utils/gasto-categorias.utils';
 import {
   isTradeRepublicExport,
@@ -22,17 +24,11 @@ import { UltimaImportacionService } from './ultima-importacion.service';
 export function rangoDeImportacion(
   preview: Pick<ImportPreview, 'gastos' | 'ingresos' | 'operaciones'>
 ): RangoImportacion | null {
-  const fechas = [
+  return rangoDeFechas([
     ...preview.gastos.map((g) => g.fecha),
     ...preview.ingresos.map((i) => i.fecha),
     ...preview.operaciones.flatMap((o) => [o.fechaOperacion, o.fechaVenta]),
-  ].filter((f): f is string => typeof f === 'string' && /^\d{4}-\d{2}-\d{2}/.test(f));
-  if (!fechas.length) return null;
-  fechas.sort();
-  return {
-    desde: fechas[0].slice(0, 10),
-    hasta: fechas[fechas.length - 1].slice(0, 10),
-  };
+  ]);
 }
 
 export interface ImportIssue {
@@ -70,7 +66,23 @@ export class ImportService {
   private readonly categoriasConfig = inject(CategoriasConfigService);
   private readonly ultimaImportacionService = inject(UltimaImportacionService);
 
-  readonly ultimaImportacion = this.ultimaImportacionService.ultima;
+  /**
+   * Hasta cuándo llegan los datos importados. Sale del registro de la última
+   * importación; si nunca se guardó uno (datos importados antes de que existiera),
+   * se deduce de los movimientos que ya hay para no dejar la pantalla sin dato.
+   */
+  readonly ultimaImportacion = computed<ResumenImportacion | null>(() => {
+    const registro = this.ultimaImportacionService.ultima();
+    if (registro) return registro;
+    const rango = rangoDeFechas([
+      ...this.gastosService.gastos().map((g) => g.fecha),
+      ...this.ingresosService.ingresos().map((i) => i.fecha),
+      ...this.inversionesService
+        .operaciones()
+        .flatMap((o) => [o.fechaOperacion, o.fechaVenta]),
+    ]);
+    return rango ? { ...rango, deducida: true } : null;
+  });
 
   private get catConfig() {
     return this.categoriasConfig.config();
@@ -91,8 +103,11 @@ export class ImportService {
     const operaciones = this.inversionesService.importMany(preview.operaciones);
     const rango = rangoDeImportacion(preview);
     if (rango) {
+      // El rango guardado es acumulado: un archivo antiguo no debe hacer
+      // retroceder hasta cuándo llegan los datos.
+      const acumulado = fusionarRango(this.ultimaImportacionService.ultima(), rango);
       this.ultimaImportacionService.save({
-        ...rango,
+        ...(acumulado ?? rango),
         importadoEl: new Date().toISOString(),
         fileName: preview.fileName,
       });

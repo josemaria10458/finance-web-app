@@ -1,5 +1,5 @@
 import { DecimalPipe } from '@angular/common';
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatIconModule } from '@angular/material/icon';
 import { MatTooltipModule } from '@angular/material/tooltip';
@@ -14,6 +14,14 @@ import {
 import { MercadoService } from '../../core/services/mercado.service';
 import { AnalisisIaComponent } from './analisis-ia/analisis-ia.component';
 import { ValoracionComponent } from './valoracion/valoracion.component';
+
+/**
+ * Morningstar tarda ~16 s: si la ficha sale sin él, se vuelve a pedir en silencio
+ * hasta que llegue. El servidor comparte la consulta en curso, así que cada
+ * reintento espera a que termine en lugar de empezar otra.
+ */
+const REINTENTO_MORNINGSTAR_MS = 3000;
+const REINTENTOS_MORNINGSTAR = 5;
 
 @Component({
   selector: 'app-fondos',
@@ -32,6 +40,14 @@ import { ValoracionComponent } from './valoracion/valoracion.component';
 export class FondosComponent implements OnInit {
   private readonly mercado = inject(MercadoService);
   private readonly ruta = inject(ActivatedRoute);
+
+  /** Identificador de la ficha abierta; evita aplicar respuestas de una anterior. */
+  private abierta: string | null = null;
+  private temporizador: ReturnType<typeof setTimeout> | null = null;
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => this.cancelarReintento());
+  }
 
   readonly rangos = RANGOS_HISTORICO;
   readonly divisa = signal('USD');
@@ -56,6 +72,22 @@ export class FondosComponent implements OnInit {
     if (!f) return null;
     return f.morningstar.terPct ?? f.yahoo.terPct ?? null;
   });
+
+  /**
+   * Tipo de activo (EQUITY, ETF…). El bloque `yahoo` de la ficha sale de una
+   * consulta que Yahoo a veces rechaza desde el servidor y entonces llega vacío;
+   * la cotización viene de otra y casi siempre trae el tipo, así que sirve de
+   * respaldo. Sin él, una acción como Oracle se tomaba por «no es una acción» y
+   * no se ofrecía ni el análisis ni la valoración.
+   */
+  readonly tipoFicha = computed(() => {
+    const f = this.ficha();
+    if (!f) return null;
+    return f.yahoo.tipo ?? f.cotizacion.tipo ?? null;
+  });
+
+  /** Explicaciones de lo que falta o viene de una fuente de respaldo. */
+  readonly avisosFicha = computed(() => this.ficha()?.avisos ?? []);
 
   readonly categoriaFicha = computed(() => {
     const f = this.ficha();
@@ -121,6 +153,8 @@ export class FondosComponent implements OnInit {
   }
 
   async abrirFicha(identificador: string): Promise<void> {
+    this.cancelarReintento();
+    this.abierta = identificador;
     this.cargandoFicha.set(true);
     this.errorFicha.set(null);
     this.historico.set(null);
@@ -128,6 +162,7 @@ export class FondosComponent implements OnInit {
       const ficha = await this.mercado.ficha(identificador);
       this.ficha.set(ficha);
       this.divisa.set(ficha.cotizacion.divisaBase);
+      this.programarReintentoMorningstar(identificador, 1);
       await this.cargarHistorico();
     } catch (e) {
       this.ficha.set(null);
@@ -140,6 +175,8 @@ export class FondosComponent implements OnInit {
   }
 
   cerrarFicha(): void {
+    this.cancelarReintento();
+    this.abierta = null;
     this.ficha.set(null);
     this.historico.set(null);
     this.errorFicha.set(null);
@@ -148,6 +185,37 @@ export class FondosComponent implements OnInit {
   async cambiarRango(rango: RangoHistorico): Promise<void> {
     this.rango.set(rango);
     await this.cargarHistorico();
+  }
+
+  /** Vuelve a pedir la ficha mientras Morningstar siga «pendiente». */
+  private programarReintentoMorningstar(identificador: string, intento: number): void {
+    this.cancelarReintento();
+    if (
+      this.ficha()?.fuentes?.morningstar !== 'pendiente' ||
+      intento > REINTENTOS_MORNINGSTAR
+    ) {
+      return;
+    }
+    this.temporizador = setTimeout(async () => {
+      this.temporizador = null;
+      if (this.abierta !== identificador) return;
+      try {
+        const nueva = await this.mercado.ficha(identificador);
+        // Mientras tanto el usuario pudo cerrar la ficha o abrir otra.
+        if (this.abierta !== identificador) return;
+        this.ficha.set(nueva);
+      } catch {
+        // El reintento es un extra: si falla, se queda la ficha que ya había.
+      }
+      this.programarReintentoMorningstar(identificador, intento + 1);
+    }, REINTENTO_MORNINGSTAR_MS);
+  }
+
+  private cancelarReintento(): void {
+    if (this.temporizador !== null) {
+      clearTimeout(this.temporizador);
+      this.temporizador = null;
+    }
   }
 
   private async cargarHistorico(): Promise<void> {

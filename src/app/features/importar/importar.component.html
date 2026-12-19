@@ -13,7 +13,9 @@
     <section class="rango-banner rango-last" aria-live="polite">
       <mat-icon class="rango-icon">event_available</mat-icon>
       <div class="rango-body">
-        <span class="rango-label">Tus datos importados llegan hasta el</span>
+        <span class="rango-label">
+          {{ u.deducida ? 'Tus datos llegan hasta el' : 'Tus datos importados llegan hasta el' }}
+        </span>
         <strong class="rango-hasta">{{ u.hasta | date: "d 'de' MMMM 'de' y" : '' : 'es' }}</strong>
         <span class="rango-meta">
           {{ antiguedad(u.hasta) }}
@@ -22,6 +24,9 @@
           }
           @if (u.fileName) {
             · {{ u.fileName }}
+          }
+          @if (u.deducida) {
+            · calculado con los movimientos que ya tienes guardados
           }
         </span>
       </div>
@@ -111,6 +116,20 @@
               Desde el {{ r.desde | date: 'dd/MM/yyyy' }} · último movimiento
               {{ antiguedad(r.hasta) }}
             </span>
+            @if (ultimaImportacion(); as previa) {
+              <span class="rango-previa">
+                {{ previa.deducida ? 'Tus datos llegaban hasta el' : 'Tu última importación llegaba hasta el' }}
+                <strong>{{ previa.hasta | date: 'dd/MM/yyyy' }}</strong>
+                @if (previa.importadoEl) {
+                  (importada el {{ previa.importadoEl | date: 'dd/MM/yyyy' : '' : 'es' }})
+                }
+              </span>
+              @if (avancePreview(); as avance) {
+                <span class="rango-avance" [class.sin-avance]="avance.dias <= 0">
+                  {{ avance.texto }}
+                </span>
+              }
+            }
           </div>
         </div>
       }
@@ -263,9 +282,12 @@
           <mat-icon class="rango-icon">check_circle</mat-icon>
           <div class="rango-body">
             <span class="rango-label">Datos actualizados hasta el</span>
-            <strong class="rango-hasta">{{ rango.hasta | date: "d 'de' MMMM 'de' y" : '' : 'es' }}</strong>
+            <strong class="rango-hasta">{{
+              (ultimaImportacion()?.hasta ?? rango.hasta) | date: "d 'de' MMMM 'de' y" : '' : 'es'
+            }}</strong>
             <span class="rango-meta">
-              Desde el {{ rango.desde | date: 'dd/MM/yyyy' }} · último movimiento
+              Este archivo: del {{ rango.desde | date: 'dd/MM/yyyy' }} al
+              {{ rango.hasta | date: 'dd/MM/yyyy' }} · último movimiento
               {{ antiguedad(rango.hasta) }}
             </span>
           </div>

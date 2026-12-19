@@ -35,6 +35,29 @@ TTL_RESOLVE = int(os.getenv("TTL_RESOLVE", "604800"))
 TTL_SEARCH = int(os.getenv("TTL_SEARCH", "600"))
 TTL_DETAIL = int(os.getenv("TTL_DETAIL", "3600"))
 TTL_HISTORY = int(os.getenv("TTL_HISTORY", "1800"))
+#: Cuánto se recuerda que una fuente no trajo nada (para reintentarlo pronto).
+TTL_VACIO = int(os.getenv("TTL_VACIO", "300"))
+
+#: Segundos que `/instrument` espera a Morningstar antes de servir la ficha sin
+#: él. Cada búsqueda en Morningstar tarda unos 16 s, demasiado para bloquear la
+#: pantalla: pasado este margen la consulta sigue en segundo plano, queda en
+#: caché y la ficha se completa al volver a pedirla.
+MORNINGSTAR_ESPERA = float(os.getenv("MORNINGSTAR_ESPERA", "10"))
+
+#: Fuentes de respaldo para cuando Yahoo Finance no trae datos. Con
+#: `FUENTES_RESPALDO=false` se desactivan todas y la API vuelve a depender solo
+#: de Yahoo (y Morningstar para la ficha).
+FUENTES_RESPALDO = os.getenv("FUENTES_RESPALDO", "true").lower() not in ("0", "false", "no")
+
+#: Börse Frankfurt no tiene API pública documentada: se usa el mismo endpoint de
+#: precios que consulta su web. Es la única fuente sin clave que cotiza por ISIN;
+#: si prefieres no depender de un endpoint no oficial, ponlo en `false`.
+BOERSE_FRANKFURT = os.getenv("BOERSE_FRANKFURT", "true").lower() not in ("0", "false", "no")
+
+#: Claves opcionales. Sin ellas el respaldo sigue funcionando con las fuentes que
+#: no las necesitan. Solo se leen del entorno del servidor, nunca del frontend.
+TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "").strip()
+OPENFIGI_API_KEY = os.getenv("OPENFIGI_API_KEY", "").strip()
 
 #: Clave de la API de OpenAI. Solo se lee del entorno del servidor: el frontend
 #: es estático y cualquier clave que llevara quedaría a la vista de todos.

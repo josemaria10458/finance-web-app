@@ -110,8 +110,8 @@
             @if (f.yahoo.mercado) {
               · {{ f.yahoo.mercado }}
             }
-            @if (f.yahoo.tipo) {
-              · {{ f.yahoo.tipo }}
+            @if (tipoFicha(); as tipo) {
+              · {{ tipo }}
             }
           </p>
         </div>
@@ -142,6 +142,17 @@
           </span>
         }
       </div>
+
+      @if (avisosFicha().length) {
+        <ul class="avisos-ficha" aria-label="Notas sobre los datos">
+          @for (aviso of avisosFicha(); track aviso) {
+            <li>
+              <mat-icon aria-hidden="true">info</mat-icon>
+              <span>{{ aviso }}</span>
+            </li>
+          }
+        </ul>
+      }
 
       <div class="rangos">
         @for (r of rangos; track r.valor) {
@@ -181,6 +192,17 @@
         </svg>
       } @else if (!cargandoHistorico()) {
         <p class="disclaimer">Sin histórico disponible para este activo.</p>
+      }
+
+      @if (historico(); as h) {
+        @if (h.fuente && h.fuente !== 'Yahoo Finance') {
+          <p class="disclaimer">
+            Histórico de {{ h.fuente }}: Yahoo Finance no tenía datos.
+            @if (h.aviso) {
+              {{ h.aviso }}
+            }
+          </p>
+        }
       }
 
       <dl class="metrics">
@@ -287,7 +309,7 @@
         </section>
       }
 
-      @if (f.yahoo.tipo === 'EQUITY') {
+      @if (tipoFicha() === 'EQUITY') {
         <app-analisis-ia [simbolo]="f.simbolo" />
         <app-valoracion [simbolo]="f.simbolo" />
       }
@@ -297,6 +319,7 @@
   <p class="attribution">
     Datos de <a href="https://finance.yahoo.com" target="_blank" rel="noopener">Yahoo Finance</a>
     y <a href="https://www.morningstar.es" target="_blank" rel="noopener">Morningstar</a>.
-    No es consejo de inversión.
+    Si Yahoo Finance no responde se recurre a Börse Frankfurt, OpenFIGI, el BCE o CoinGecko,
+    y la ficha indica de cuál sale cada dato. No es consejo de inversión.
   </p>
 </div>

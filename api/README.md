@@ -16,6 +16,73 @@ Morningstar envían cabeceras CORS, así que el navegador no puede llamarlos.
 Morningstar es complementario: si falla o tarda, la ficha se sirve igualmente
 con los datos de Yahoo.
 
+## Cuando Yahoo no trae datos: fuentes de respaldo
+
+`app/mercado.py` es la capa que usa el resto de la API. Prueba Yahoo y, si no hay
+datos, pasa a otras fuentes por este orden. Cada respuesta lleva `fuente` (quién
+dio el dato) y, si hubo que recurrir a un respaldo, `avisos` con lo que falló
+antes; la ficha del frontend los enseña.
+
+| Dato | Orden de fuentes |
+| --- | --- |
+| Cotización | Yahoo → Börse Frankfurt (por ISIN) → Twelve Data (con clave) → CoinGecko (cripto) |
+| Histórico | Yahoo → BCE (pares de divisas) → CoinGecko (cripto) → Twelve Data (con clave) |
+| Tipo de cambio | Yahoo → BCE (Frankfurter) |
+| ISIN → símbolo | Yahoo → OpenFIGI |
+| Búsqueda | Yahoo → OpenFIGI (si buscas un ISIN) → Twelve Data (con clave) |
+
+| Fuente | Clave | Notas |
+| --- | --- | --- |
+| [Börse Frankfurt](https://www.boerse-frankfurt.de) | no | Cotiza por ISIN en Xetra y Fráncfort. **No tiene API documentada**: se usa el endpoint de precios que consulta su web, así que puede cambiar sin aviso. Solo da la cotización; su histórico y datos de ETF exigen cabeceras firmadas y no se intenta eludirlas. Se apaga con `BOERSE_FRANKFURT=false` |
+| [OpenFIGI](https://www.openfigi.com/api) | opcional | API oficial de Bloomberg. Traduce un ISIN a su ticker en cada bolsa (y da nombre y tipo). 25 consultas/min sin clave; cada ISIN se cachea una semana |
+| [Frankfurter](https://frankfurter.dev) | no | Tipos de cambio del BCE (~30 divisas, un dato por día hábil desde 1999) |
+| [CoinGecko](https://www.coingecko.com/en/api) | no | Cripto (`BTC-EUR`). Límite bajo y solo un año de histórico |
+| [Twelve Data](https://twelvedata.com) | `TWELVEDATA_API_KEY` | Gratuita (8 peticiones/min, 800/día). El plan gratuito cubre sobre todo EE. UU., divisas y cripto; las bolsas europeas suelen requerir plan de pago, y entonces simplemente se pasa a la siguiente fuente |
+
+Límites que conviene conocer:
+
+- **El histórico de un ETF europeo no tiene respaldo sin clave.** Si Yahoo está
+  caído, la cotización sale de Börse Frankfurt pero el gráfico no; solo lo cubre
+  Twelve Data si tu plan incluye esa bolsa.
+- **La valoración por múltiplos y el análisis con ChatGPT siguen dependiendo de
+  Yahoo** (cuentas anuales); no hay una fuente de respaldo gratuita equivalente.
+- **TER y categoría** salen de Yahoo y Morningstar; ninguna fuente gratuita los
+  sustituye. Si Morningstar no tiene datos, la ficha lo dice.
+
+Además de las fuentes de respaldo, dentro de Yahoo ya se reintenta por el otro
+host (`query1` ↔ `query2`) y por `yfinance`, que usa otra huella TLS y suele
+seguir funcionando cuando Yahoo rechaza las peticiones directas del servidor.
+Un 404 (símbolo desconocido) no se reintenta.
+
+### Caché de fallos
+
+Un resultado vacío casi siempre es un fallo pasajero, así que ya no se cachea
+como si fuera válido: ISIN no encontrado y fichas vacías de Yahoo no se guardan,
+un tipo de cambio que no se obtuvo tampoco, y «Morningstar sin datos» se recuerda
+solo `TTL_VACIO` segundos (5 min) en vez de la hora de `TTL_DETAIL`.
+
+### Morningstar y fichas abiertas por símbolo
+
+Morningstar solo sabía buscar por ISIN, pero la pantalla abre la ficha por símbolo
+(`EUNL.DE`), así que casi nunca se consultaba. Ahora, para un ETF o fondo, se
+busca por ticker y se **acepta solo si el nombre coincide** con el de Yahoo
+(un dato de otro fondo es peor que no tener dato).
+
+Cada búsqueda en Morningstar tarda unos 16 s, así que `/instrument` espera como
+máximo `MORNINGSTAR_ESPERA` segundos (10 por defecto). Si no llega, responde con
+`fuentes.morningstar = "pendiente"`, la consulta sigue en segundo plano y queda en
+caché: el frontend vuelve a pedir la ficha en silencio hasta que llega.
+
+`/instrument` devuelve además:
+
+```json
+"fuentes": { "cotizacion": "Yahoo Finance", "ficha": null, "morningstar": "ok" },
+"avisos": ["Yahoo Finance no devolvió la ficha del activo (composición, rentabilidades, comisiones)."]
+```
+
+`morningstar` puede ser `ok`, `pendiente`, `sin datos` o `no aplica` (acciones).
+`/health` indica qué respaldos están activos.
+
 ## Cómo se compara la cartera con los índices
 
 Un índice se mueve solo por precio, pero el valor de una cartera también cambia
@@ -100,7 +167,7 @@ variables, el endpoint responde 503 con el motivo y `/health` muestra
 | Método | Ruta | Descripción |
 | --- | --- | --- |
 | GET | `/health` | Estado y divisa configurada |
-| GET | `/search?q=&limite=` | Busca por ISIN, ticker o nombre |
+| GET | `/search?q=&limite=` | Busca por ISIN, ticker o nombre (devuelve también `fuente`) |
 | GET | `/quotes?ids=` | Cotizaciones en lote (ISIN o símbolo, separados por coma) |
 | GET | `/history/{id}?rango=` | Serie de cierres (`1d`…`max`) |
 | GET | `/instrument/{id}` | Ficha completa: cotización + Yahoo + Morningstar |
@@ -132,6 +199,12 @@ campo `precioBase` lo devuelve convertido a `BASE_CURRENCY`.
 | `OPENAI_TIMEOUT` | `600` | Segundos que se espera a OpenAI antes de rendirse |
 | `TTL_ANALISIS` | `21600` | Segundos que se reutiliza un análisis ya hecho de la misma acción |
 | `ANALISIS_MAX_HORA` | `10` | Máximo de llamadas a OpenAI por hora en todo el servidor |
+| `FUENTES_RESPALDO` | `true` | Ponlo en `false` para volver a depender solo de Yahoo |
+| `BOERSE_FRANKFURT` | `true` | Respaldo de cotización por ISIN (endpoint no oficial) |
+| `TWELVEDATA_API_KEY` | — | Clave gratuita de Twelve Data; sin ella esa fuente no se usa |
+| `OPENFIGI_API_KEY` | — | Opcional: sube el límite de consultas de OpenFIGI |
+| `MORNINGSTAR_ESPERA` | `10` | Segundos que `/instrument` espera a Morningstar antes de servir la ficha sin él |
+| `TTL_VACIO` | `300` | Segundos que se recuerda que una fuente no trajo nada |
 | `TTL_QUOTE` | `60` | Segundos de caché de cotizaciones |
 | `TR_SESSION_TTL` | `1800` | Segundos que vive una sesión de Trade Republic inactiva |
 
@@ -167,6 +240,20 @@ OPENAI_MODEL=<modelo disponible en tu cuenta>
 `.env` está en el `.gitignore` de `api/`: no lo subas ni lo copies a ningún otro
 sitio. En Render no se usa; ahí las variables se definen en el panel, y si una
 existe en el entorno, `.env` no la pisa.
+
+Las pruebas usan solo la biblioteca estándar (sin dependencias nuevas) y no hacen
+llamadas de red:
+
+```powershell
+cd api
+.venv\Scripts\python.exe -m unittest discover -s tests -t .
+```
+
+Si detrás de un proxy corporativo con inspección TLS ves
+`CERTIFICATE_VERIFY_FAILED` / `self-signed certificate in certificate chain`
+(`yfinance` sin ficha, o alguna fuente de respaldo que no responde solo en local),
+apunta `SSL_CERT_FILE` al certificado raíz de tu empresa en lugar de desactivar la
+verificación. En Render no ocurre.
 
 Para comprobar que responde: <http://localhost:8000/health>. Documentación
 interactiva en <http://localhost:8000/docs>.

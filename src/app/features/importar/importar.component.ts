@@ -17,6 +17,7 @@ import {
   rangoDeImportacion,
 } from '../../core/services/import.service';
 import { todayIso } from '../../core/utils/date.utils';
+import { describirAvance } from '../../core/utils/rango-importacion.utils';
 import { ConfirmDialogComponent } from '../../shared/components/confirm-dialog/confirm-dialog.component';
 import {
   GastoFormDialogComponent,
@@ -68,6 +69,16 @@ export class ImportarComponent {
   readonly rangoPreview = computed(() => {
     const p = this.preview();
     return p ? rangoDeImportacion(p) : null;
+  });
+
+  /**
+   * Qué aporta el archivo en vista previa frente a lo ya importado. Sin
+   * importación previa no hay nada con lo que compararlo.
+   */
+  readonly avancePreview = computed(() => {
+    const previo = this.ultimaImportacion();
+    const rango = this.rangoPreview();
+    return previo && rango ? describirAvance(previo.hasta, rango.hasta) : null;
   });
 
   /** Texto relativo respecto a hoy: «hoy», «ayer», «hace 5 días». */

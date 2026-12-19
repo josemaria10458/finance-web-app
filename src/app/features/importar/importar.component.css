@@ -148,6 +148,23 @@
   overflow-wrap: anywhere;
 }
 
+.rango-previa {
+  margin-top: 0.35rem;
+  font-size: 0.86rem;
+  color: var(--ink-soft);
+}
+
+.rango-avance {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+/* Un archivo que no es más reciente no es un error, pero conviene notarlo. */
+.rango-avance.sin-avance {
+  color: var(--highlight);
+}
+
 @media (max-width: 480px) {
   .rango-hasta {
     font-size: 1.3rem;

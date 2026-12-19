@@ -13,7 +13,8 @@ import bisect
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from . import yahoo
+from . import mercado
+from .yahoo import YahooError
 from .config import BASE_CURRENCY
 
 #: Índices contra los que se compara la cartera.
@@ -75,24 +76,20 @@ async def _serie_cambio(moneda: str, base: str, inicio: str) -> _Escalonada | No
     if moneda == base:
         return None
     try:
-        datos = await yahoo.historico_desde(f"{moneda}{base}=X", inicio)
-    except yahoo.YahooError:
+        datos = await mercado.historico_desde(f"{moneda}{base}=X", inicio)
+    except YahooError:
         return None
     serie = _por_dia(datos["puntos"])
     return _Escalonada(serie) if serie else None
 
 
 async def _simbolo_de(identificador: str) -> str | None:
-    identificador = identificador.strip()
-    if len(identificador) == 12 and identificador[:2].isalpha():
-        resuelto = await yahoo.resolver_isin(identificador)
-        return str(resuelto["simbolo"]) if resuelto else None
-    return identificador or None
+    return await mercado.resolver_simbolo(identificador)
 
 
 async def _cierres_en_base(simbolo: str, inicio: str) -> dict[str, float]:
     """Cierres diarios de un símbolo, pasados a la divisa base."""
-    datos = await yahoo.historico_desde(simbolo, inicio)
+    datos = await mercado.historico_desde(simbolo, inicio)
     serie = _por_dia(datos["puntos"])
     moneda = (datos.get("moneda") or BASE_CURRENCY).upper()
     if not serie or moneda == BASE_CURRENCY:

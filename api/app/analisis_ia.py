@@ -25,7 +25,7 @@ from typing import Any
 
 import httpx
 
-from . import yahoo
+from . import mercado
 from .cache import cache
 from .config import (
     ANALISIS_MAX_HORA,
@@ -286,7 +286,7 @@ async def analizar(simbolo: str) -> dict[str, Any]:
         raise AnalisisError("Símbolo no válido.", 400)
 
     async def cargar() -> dict[str, Any]:
-        cotizacion = await yahoo.cotizacion(simbolo)
+        cotizacion = await mercado.cotizacion(simbolo)
         if cotizacion.get("tipo") not in (None, "EQUITY"):
             raise AnalisisError("El análisis solo está disponible para acciones.", 422)
 

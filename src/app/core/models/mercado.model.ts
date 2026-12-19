@@ -27,6 +27,10 @@ export interface Cotizacion {
   tipo?: string | null;
   /** Epoch en segundos. */
   actualizado?: number | null;
+  /** Quién dio el precio: Yahoo Finance o, si no tenía datos, una fuente de respaldo. */
+  fuente?: string | null;
+  /** Lo que falló antes de dar con una fuente que respondiera. */
+  avisos?: string[];
   error?: string;
 }
 
@@ -75,12 +79,28 @@ export interface DatosMorningstar {
   indiceReferencia?: string;
 }
 
+/**
+ * Morningstar tarda ~16 s en responder: `pendiente` quiere decir que la consulta
+ * sigue en el servidor y estará lista al volver a pedir la ficha.
+ */
+export type EstadoMorningstar = 'ok' | 'pendiente' | 'sin datos' | 'no aplica';
+
+/** De dónde sale cada parte de la ficha. */
+export interface FuentesFicha {
+  cotizacion: string | null;
+  ficha: string | null;
+  morningstar: EstadoMorningstar;
+}
+
 export interface FichaInstrumento {
   simbolo: string;
   isin: string | null;
   cotizacion: Cotizacion;
   yahoo: DatosYahoo;
   morningstar: DatosMorningstar;
+  fuentes?: FuentesFicha;
+  /** Explicaciones para el usuario cuando falta algo o viene de un respaldo. */
+  avisos?: string[];
 }
 
 export interface FuenteAnalisis {
@@ -113,6 +133,10 @@ export interface HistoricoPrecios {
   moneda: string | null;
   rango: string;
   puntos: PuntoHistorico[];
+  /** Quién dio la serie (Yahoo Finance o una fuente de respaldo). */
+  fuente?: string;
+  /** Limitación de la fuente de respaldo (p. ej. «solo ofrece el último año»). */
+  aviso?: string;
 }
 
 export const RANGOS_HISTORICO = [

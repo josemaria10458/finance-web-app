@@ -505,6 +505,31 @@ tbody tr:last-child td {
   font-weight: 600;
 }
 
+.avisos-ficha {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.avisos-ficha li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.avisos-ficha mat-icon {
+  flex: none;
+  width: 1.1rem;
+  height: 1.1rem;
+  font-size: 1.1rem;
+  color: var(--highlight);
+}
+
 .attribution {
   margin: 0;
   font-size: 0.75rem;

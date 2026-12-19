@@ -2,7 +2,8 @@
 
 Expone datos de Yahoo Finance y Morningstar (y, opcionalmente, la cartera real de
 Trade Republic) para que el frontend Angular —que es estático y está publicado en
-GitHub Pages— pueda consultarlos sin chocar con CORS.
+GitHub Pages— pueda consultarlos sin chocar con CORS. Cuando Yahoo no trae datos
+se recurre a otras fuentes (ver `mercado.py`).
 """
 
 import asyncio
@@ -13,10 +14,19 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from . import analisis_ia, cartera, morningstar, trade_republic, valoracion, yahoo
+from . import analisis_ia, cartera, mercado, morningstar, trade_republic, valoracion, yahoo
 from .analisis_ia import AnalisisError
 from .cartera import CarteraError
-from .config import BASE_CURRENCY, CORS_ORIGINS, TR_ENABLED
+from .config import (
+    BASE_CURRENCY,
+    CORS_ORIGINS,
+    FUENTES_RESPALDO,
+    MORNINGSTAR_ESPERA,
+    TR_ENABLED,
+)
+from .fuentes import base as fuentes_base
+from .fuentes import boerse_frankfurt, twelvedata
+from .fuentes.base import es_isin
 from .trade_republic import TradeRepublicError
 from .valoracion import ValoracionError
 from .yahoo import YahooError
@@ -26,6 +36,12 @@ from .yahoo import YahooError
 async def lifespan(app: FastAPI):
     yield
     await yahoo.close_client()
+    await fuentes_base.close_client()
+
+
+def _estado_http(exc: YahooError) -> int:
+    """404 si ninguna fuente conoce el activo; 502 si fallaron las fuentes."""
+    return 404 if exc.estado == 404 else 502
 
 
 app = FastAPI(
@@ -51,6 +67,15 @@ async def health() -> dict[str, Any]:
         "divisaBase": BASE_CURRENCY,
         "tradeRepublic": TR_ENABLED,
         "analisisIa": analisis_ia.configurado(),
+        # Fuentes a las que se recurre cuando Yahoo no trae datos.
+        "respaldo": {
+            "activo": FUENTES_RESPALDO,
+            "boerseFrankfurt": FUENTES_RESPALDO and boerse_frankfurt.disponible(),
+            "twelveData": FUENTES_RESPALDO and twelvedata.disponible(),
+            "openFigi": FUENTES_RESPALDO,
+            "bce": FUENTES_RESPALDO,
+            "coinGecko": FUENTES_RESPALDO,
+        },
     }
 
 
@@ -65,42 +90,28 @@ async def search(
     limite: int = Query(15, ge=1, le=30),
 ) -> dict[str, Any]:
     try:
-        return {"resultados": await yahoo.buscar(q, limite)}
+        resultados, fuente = await mercado.buscar(q, limite)
     except YahooError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=_estado_http(exc), detail=str(exc)) from exc
+    return {"resultados": resultados, "fuente": fuente}
 
 
 async def _cotizacion_en_base(identificador: str) -> dict[str, Any]:
-    """Cotización de un ISIN o símbolo, con el precio también en la divisa base."""
-    identificador = identificador.strip()
-    simbolo = identificador
-    nombre_resuelto: str | None = None
+    """Cotización de un ISIN o símbolo, con el precio también en la divisa base.
 
-    # Un ISIN tiene 12 caracteres alfanuméricos y no sirve como símbolo de Yahoo.
-    if len(identificador) == 12 and identificador[:2].isalpha():
-        resuelto = await yahoo.resolver_isin(identificador)
-        if resuelto is None:
-            return {
-                "id": identificador,
-                "isin": identificador,
-                "simbolo": None,
-                "precio": None,
-                "precioBase": None,
-                "moneda": None,
-                "divisaBase": BASE_CURRENCY,
-                "variacionDiaPct": None,
-                "error": "No se encontró el activo en Yahoo Finance",
-            }
-        simbolo = str(resuelto["simbolo"])
-        nombre_resuelto = resuelto.get("nombre")
+    Prueba Yahoo y, si no hay datos, las fuentes de respaldo. `fuente` dice cuál
+    respondió y `avisos` lo que falló antes.
+    """
+    identificador = identificador.strip()
+    isin = identificador if es_isin(identificador) else None
 
     try:
-        quote = await yahoo.cotizacion(simbolo)
+        quote = await mercado.cotizacion(identificador)
     except YahooError as exc:
         return {
             "id": identificador,
-            "isin": identificador if identificador != simbolo else None,
-            "simbolo": simbolo,
+            "isin": isin,
+            "simbolo": None if isin else identificador,
             "precio": None,
             "precioBase": None,
             "moneda": None,
@@ -109,15 +120,15 @@ async def _cotizacion_en_base(identificador: str) -> dict[str, Any]:
             "error": str(exc),
         }
 
-    precio_base = await yahoo.convertir(
+    precio_base = await mercado.convertir(
         quote.get("precio"), quote.get("moneda"), BASE_CURRENCY
     )
 
-    return {
+    salida = {
         "id": identificador,
-        "isin": identificador if identificador != simbolo else None,
+        "isin": isin,
         "simbolo": quote.get("simbolo"),
-        "nombre": quote.get("nombre") or nombre_resuelto,
+        "nombre": quote.get("nombre"),
         "precio": quote.get("precio"),
         "precioBase": precio_base,
         "moneda": quote.get("moneda"),
@@ -127,7 +138,11 @@ async def _cotizacion_en_base(identificador: str) -> dict[str, Any]:
         "mercado": quote.get("mercado"),
         "tipo": quote.get("tipo"),
         "actualizado": quote.get("actualizado"),
+        "fuente": quote.get("fuente"),
     }
+    if quote.get("avisos"):
+        salida["avisos"] = quote["avisos"]
+    return salida
 
 
 @app.get("/quotes")
@@ -170,17 +185,10 @@ async def history(
     identificador: str,
     rango: str = Query("1y", description="1d, 5d, 1mo, 3mo, 6mo, 1y, 2y, 5y, 10y, max"),
 ) -> dict[str, Any]:
-    simbolo = identificador
-    if len(identificador) == 12 and identificador[:2].isalpha():
-        resuelto = await yahoo.resolver_isin(identificador)
-        if resuelto is None:
-            raise HTTPException(status_code=404, detail="Activo no encontrado")
-        simbolo = str(resuelto["simbolo"])
-
     try:
-        return await yahoo.historico(simbolo, rango)
+        return await mercado.historico(identificador.strip(), rango)
     except YahooError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=_estado_http(exc), detail=str(exc)) from exc
 
 
 @app.get("/fx/series")
@@ -200,65 +208,119 @@ async def fx_series(
         return {"simbolo": f"{desde}{hasta}", "moneda": hasta, "rango": rango, "puntos": []}
 
     try:
-        return await yahoo.historico(f"{desde}{hasta}=X", rango)
+        return await mercado.historico(f"{desde}{hasta}=X", rango)
     except YahooError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=_estado_http(exc), detail=str(exc)) from exc
 
 
 @app.get("/instrument/{identificador}")
 async def instrument(identificador: str) -> dict[str, Any]:
-    """Ficha completa: cotización + datos de Yahoo + datos de Morningstar."""
+    """Ficha completa: cotización + datos de Yahoo + datos de Morningstar.
+
+    Si Yahoo no tiene el activo o no devuelve su ficha, se completa con otras
+    fuentes. `fuentes` y `avisos` cuentan de dónde sale cada parte, para que la
+    pantalla pueda decirlo en lugar de mostrar huecos sin explicación.
+    """
     identificador = identificador.strip()
-    isin: str | None = None
-    simbolo = identificador
+    isin = identificador.upper() if es_isin(identificador) else None
 
-    if len(identificador) == 12 and identificador[:2].isalpha():
-        isin = identificador.upper()
-        resuelto = await yahoo.resolver_isin(isin)
-        if resuelto is None:
-            raise HTTPException(status_code=404, detail="Activo no encontrado")
-        simbolo = str(resuelto["simbolo"])
+    simbolo: str | None = identificador
+    if isin:
+        simbolo = (await mercado.resolver(isin)).simbolo
 
-    cotizacion, ficha_yahoo, datos_ms = await asyncio.gather(
-        _cotizacion_en_base(simbolo),
-        yahoo.ficha(simbolo),
-        morningstar.datos_fondo(isin) if isin else _vacio(),
+    cotizacion = await _cotizacion_en_base(identificador)
+    if cotizacion.get("error") and not cotizacion.get("simbolo") and not simbolo:
+        raise HTTPException(status_code=404, detail="Activo no encontrado")
+    simbolo = simbolo or cotizacion.get("simbolo")
+
+    # El tipo y el nombre salen de la cotización (que ya los completa con OpenFIGI
+    # si Yahoo no los daba), así la ficha de Yahoo y Morningstar, que son lentas
+    # e independientes, pueden pedirse a la vez.
+    nombre = cotizacion.get("nombre")
+    es_fondo = cotizacion.get("tipo") in ("ETF", "MUTUALFUND")
+
+    # Morningstar solo cubre fondos y ETFs. Con un ISIN se consulta siempre (como
+    # antes); con un símbolo, solo si es un fondo y hay nombre con el que
+    # confirmar que lo hallado es el mismo.
+    async def _morningstar() -> dict[str, Any] | None:
+        if not (isin or (es_fondo and simbolo)):
+            return {}
+        ticker = simbolo.rsplit(".", 1)[0] if simbolo else None
+        return await morningstar.datos_fondo(
+            isin, ticker=ticker, nombre=nombre, esperar=MORNINGSTAR_ESPERA
+        )
+
+    ficha_yahoo, datos_ms = await asyncio.gather(
+        yahoo.ficha(simbolo) if simbolo else _sin_ficha(),
+        _morningstar(),
     )
+    es_fondo = es_fondo or ficha_yahoo.get("tipo") in ("ETF", "MUTUALFUND")
 
-    if isin is None:
-        # Con un símbolo suelto, Morningstar se consulta por el ISIN que devuelva Yahoo.
-        isin = ficha_yahoo.get("isin")
+    isin = isin or (datos_ms or {}).get("isin")
+
+    ficha_ok = yahoo.ficha_con_datos(ficha_yahoo)
+    avisos: list[str] = []
+    if cotizacion.get("fuente") not in (None, mercado.YAHOO):
+        avisos.append(
+            f"Yahoo Finance no tenía cotización de este activo: el precio viene de {cotizacion['fuente']}."
+        )
+    elif cotizacion.get("error"):
+        avisos.append("No se pudo obtener la cotización en ninguna fuente.")
+    if not ficha_ok:
+        avisos.append(
+            "Yahoo Finance no devolvió la ficha del activo (composición, rentabilidades, comisiones)."
+        )
+    if datos_ms is None:
+        estado_ms = "pendiente"
+        avisos.append(
+            "Morningstar tarda en responder: el TER, la categoría y el índice pueden aparecer en unos segundos."
+        )
+    elif datos_ms:
+        estado_ms = "ok"
+    elif isin or es_fondo:
+        estado_ms = "sin datos"
+        avisos.append("Morningstar no tiene datos de este fondo.")
+    else:
+        estado_ms = "no aplica"
 
     return {
-        "simbolo": simbolo,
+        "simbolo": simbolo or identificador,
         "isin": isin,
         "cotizacion": cotizacion,
         "yahoo": ficha_yahoo,
-        "morningstar": datos_ms,
+        "morningstar": datos_ms or {},
+        "fuentes": {
+            "cotizacion": cotizacion.get("fuente"),
+            "ficha": mercado.YAHOO if ficha_ok else None,
+            "morningstar": estado_ms,
+        },
+        "avisos": avisos,
     }
 
 
-async def _vacio() -> dict[str, Any]:
-    return {}
+async def _sin_ficha() -> dict[str, Any]:
+    return yahoo.ficha_vacia()
+
+
+async def _simbolo_o_404(identificador: str) -> str:
+    """Símbolo de Yahoo de un ISIN o símbolo, o 404 si ninguna fuente lo conoce."""
+    simbolo = await mercado.resolver_simbolo(identificador)
+    if simbolo is None:
+        raise HTTPException(status_code=404, detail="Activo no encontrado")
+    return simbolo
 
 
 @app.get("/valuation/{identificador}")
 async def valuation(identificador: str) -> dict[str, Any]:
     """Cuentas, ratios y supuestos para valorar una acción por múltiplos."""
-    identificador = identificador.strip()
-    simbolo = identificador
-    if len(identificador) == 12 and identificador[:2].isalpha():
-        resuelto = await yahoo.resolver_isin(identificador.upper())
-        if resuelto is None:
-            raise HTTPException(status_code=404, detail="Activo no encontrado")
-        simbolo = str(resuelto["simbolo"])
+    simbolo = await _simbolo_o_404(identificador)
 
     try:
         return await valoracion.analisis(simbolo)
     except ValoracionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except YahooError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=_estado_http(exc), detail=str(exc)) from exc
 
 
 @app.post("/analysis/{identificador}")
@@ -271,19 +333,12 @@ async def analysis(identificador: str) -> dict[str, Any]:
     """
     try:
         analisis_ia.exigir_configuracion()
-        identificador = identificador.strip()
-        simbolo = identificador
-        if len(identificador) == 12 and identificador[:2].isalpha():
-            resuelto = await yahoo.resolver_isin(identificador.upper())
-            if resuelto is None:
-                raise HTTPException(status_code=404, detail="Activo no encontrado")
-            simbolo = str(resuelto["simbolo"])
-
+        simbolo = await _simbolo_o_404(identificador)
         return await analisis_ia.analizar(simbolo)
     except AnalisisError as exc:
         raise HTTPException(status_code=exc.estado, detail=str(exc)) from exc
     except YahooError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=_estado_http(exc), detail=str(exc)) from exc
 
 
 class LoteRequest(BaseModel):
@@ -311,7 +366,7 @@ async def portfolio_history(body: CarteraHistoryRequest) -> dict[str, Any]:
     except CarteraError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except YahooError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=_estado_http(exc), detail=str(exc)) from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -391,7 +446,7 @@ async def tr_portfolio(body: SessionRequest) -> dict[str, Any]:
     )
     cambio = 1.0
     if divisa_cuenta != BASE_CURRENCY:
-        cambio = await yahoo.tipo_cambio(divisa_cuenta, BASE_CURRENCY) or 1.0
+        cambio = await mercado.tipo_cambio(divisa_cuenta, BASE_CURRENCY) or 1.0
         for posicion in datos["posiciones"]:
             for campo in ("precioMedio", "costeTotal"):
                 if posicion.get(campo) is not None:

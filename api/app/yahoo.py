@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 
 from .cache import cache
-from .config import TTL_DETAIL, TTL_FX, TTL_HISTORY, TTL_QUOTE, TTL_RESOLVE, TTL_SEARCH
+from .config import TTL_DETAIL, TTL_HISTORY, TTL_QUOTE, TTL_RESOLVE, TTL_SEARCH
 
 CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 SEARCH_URL = "https://query2.finance.yahoo.com/v1/finance/search"
@@ -48,7 +48,16 @@ RANGOS = {
 
 
 class YahooError(RuntimeError):
-    pass
+    """Yahoo no dio el dato. `estado` es el código HTTP cuando lo hubo."""
+
+    def __init__(self, mensaje: str, estado: int | None = None) -> None:
+        super().__init__(mensaje)
+        self.estado = estado
+
+    @property
+    def sin_datos(self) -> bool:
+        """Yahoo contestó, pero no conoce el símbolo: insistir no lo arreglará."""
+        return self.estado == 404
 
 
 _client: httpx.AsyncClient | None = None
@@ -59,7 +68,7 @@ def get_client() -> httpx.AsyncClient:
     if _client is None:
         _client = httpx.AsyncClient(
             headers=HEADERS,
-            timeout=httpx.Timeout(15.0),
+            timeout=httpx.Timeout(12.0, connect=5.0),
             follow_redirects=True,
         )
     return _client
@@ -72,17 +81,38 @@ async def close_client() -> None:
         _client = None
 
 
+def _anfitriones(url: str) -> list[str]:
+    """La URL y su equivalente en el otro host de Yahoo (query1 ↔ query2).
+
+    Ambos sirven lo mismo, pero Yahoo limita por host: cuando uno rechaza la
+    petición, el otro suele contestar.
+    """
+    otra = (
+        url.replace("query1.", "query2.")
+        if "query1." in url
+        else url.replace("query2.", "query1.")
+    )
+    return [url] if otra == url else [url, otra]
+
+
 async def _get_json(url: str, params: dict[str, Any]) -> dict[str, Any]:
-    try:
-        response = await get_client().get(url, params=params)
-        response.raise_for_status()
-        return response.json()
-    except httpx.HTTPStatusError as exc:
-        raise YahooError(
-            f"Yahoo Finance respondió {exc.response.status_code}"
-        ) from exc
-    except httpx.HTTPError as exc:
-        raise YahooError("No se pudo contactar con Yahoo Finance") from exc
+    ultimo: YahooError | None = None
+    for destino in _anfitriones(url):
+        try:
+            response = await get_client().get(destino, params=params)
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPStatusError as exc:
+            estado = exc.response.status_code
+            ultimo = YahooError(f"Yahoo Finance respondió {estado}", estado)
+            # Un 404 es «no conozco ese símbolo»: el otro host dirá lo mismo.
+            if estado == 404:
+                break
+        except (httpx.HTTPError, ValueError) as exc:
+            ultimo = YahooError("No se pudo contactar con Yahoo Finance")
+            ultimo.__cause__ = exc
+    assert ultimo is not None
+    raise ultimo
 
 
 def _num(value: Any) -> float | None:
@@ -135,10 +165,11 @@ async def buscar(termino: str, limite: int = 15) -> list[dict[str, Any]]:
             salida.append(_mapear_resultado(quote))
         return salida
 
-    return await cache.get_or_set(clave, TTL_SEARCH, cargar)
+    # Una búsqueda vacía puede ser un rechazo pasajero de Yahoo: no se fija.
+    return await cache.get_or_set(clave, TTL_SEARCH, cargar, guardar_si=bool)
 
 
-def _puntuar_simbolo(simbolo: str, tipo: str | None) -> int:
+def puntuar_simbolo(simbolo: str, tipo: str | None) -> int:
     """Prioriza listados en euros y, dentro de ellos, Xetra."""
     puntos = 0
     if simbolo.endswith(".DE"):
@@ -163,11 +194,87 @@ async def resolver_isin(isin: str) -> dict[str, Any] | None:
             return None
         mejor = max(
             candidatos,
-            key=lambda c: _puntuar_simbolo(str(c["simbolo"]), c.get("tipo")),
+            key=lambda c: puntuar_simbolo(str(c["simbolo"]), c.get("tipo")),
         )
         return mejor
 
-    return await cache.get_or_set(clave, TTL_RESOLVE, cargar)
+    # «No encontrado» no se cachea una semana: podría ser un fallo pasajero.
+    return await cache.get_or_set(
+        clave, TTL_RESOLVE, cargar, guardar_si=lambda r: r is not None
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Segunda ruta: yfinance
+# --------------------------------------------------------------------------- #
+#
+# `yfinance` pide los mismos datos a Yahoo, pero con otra huella TLS (curl_cffi
+# imita a Chrome) y su propia gestión de cookies. Cuando Yahoo rechaza las
+# peticiones directas de este servidor, esta ruta suele seguir funcionando.
+
+
+def _chart_yfinance(simbolo: str, **kwargs: Any) -> dict[str, Any]:
+    """Equivalente a la respuesta de `chart`, leído con yfinance (bloqueante)."""
+    import yfinance as yf
+
+    try:
+        ticker = yf.Ticker(simbolo)
+        historia = ticker.history(auto_adjust=False, timeout=10, **kwargs)
+        meta = ticker.history_metadata or {}
+    except Exception as exc:  # noqa: BLE001 - yfinance lanza de todo
+        raise YahooError("Yahoo Finance no respondió (ruta alternativa)") from exc
+
+    if historia is None or historia.empty or "Close" not in historia:
+        raise YahooError(f"Sin datos de mercado para {simbolo}", 404)
+
+    cierres = historia["Close"].dropna()
+    puntos = [
+        {"t": int(marca.timestamp()), "c": float(cierre)}
+        for marca, cierre in cierres.items()
+    ]
+    if not puntos:
+        raise YahooError(f"Sin datos de mercado para {simbolo}", 404)
+    return {"meta": meta, "puntos": puntos}
+
+
+async def _historico_yfinance(
+    simbolo: str, etiqueta: str, **kwargs: Any
+) -> dict[str, Any]:
+    crudo = await asyncio.to_thread(_chart_yfinance, simbolo, **kwargs)
+    meta = crudo["meta"]
+    return {
+        "simbolo": meta.get("symbol") or simbolo.upper(),
+        "moneda": (meta.get("currency") or "").upper() or None,
+        "rango": etiqueta,
+        "puntos": crudo["puntos"],
+    }
+
+
+async def _cotizacion_yfinance(simbolo: str) -> dict[str, Any]:
+    crudo = await asyncio.to_thread(
+        _chart_yfinance, simbolo, period="5d", interval="1d"
+    )
+    meta = crudo["meta"]
+    cierres = [p["c"] for p in crudo["puntos"]]
+    precio = _num(meta.get("regularMarketPrice")) or cierres[-1]
+    cierre_anterior = _num(meta.get("previousClose"))
+    if cierre_anterior is None and len(cierres) >= 2:
+        cierre_anterior = cierres[-2]
+    if cierre_anterior is None:
+        cierre_anterior = _num(meta.get("chartPreviousClose"))
+
+    momento = meta.get("regularMarketTime")
+    return {
+        "simbolo": meta.get("symbol") or simbolo.upper(),
+        "nombre": meta.get("longName") or meta.get("shortName"),
+        "precio": precio,
+        "moneda": (meta.get("currency") or "").upper() or None,
+        "cierreAnterior": cierre_anterior,
+        "variacionDiaPct": (precio / cierre_anterior - 1) * 100 if cierre_anterior else None,
+        "mercado": meta.get("exchangeName"),
+        "tipo": meta.get("instrumentType"),
+        "actualizado": int(momento.timestamp()) if hasattr(momento, "timestamp") else None,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -179,13 +286,18 @@ async def cotizacion(simbolo: str) -> dict[str, Any]:
     clave = f"quote:{simbolo.upper()}"
 
     async def cargar() -> dict[str, Any]:
-        data = await _get_json(
-            CHART_URL.format(symbol=simbolo),
-            {"range": "5d", "interval": "1d", "includePrePost": "false"},
-        )
+        try:
+            data = await _get_json(
+                CHART_URL.format(symbol=simbolo),
+                {"range": "5d", "interval": "1d", "includePrePost": "false"},
+            )
+        except YahooError as exc:
+            if exc.sin_datos:
+                raise
+            return await _cotizacion_yfinance(simbolo)
         resultados = (data.get("chart") or {}).get("result") or []
         if not resultados:
-            raise YahooError(f"Sin datos de mercado para {simbolo}")
+            raise YahooError(f"Sin datos de mercado para {simbolo}", 404)
 
         resultado = resultados[0]
         meta = resultado.get("meta") or {}
@@ -226,41 +338,6 @@ async def cotizacion(simbolo: str) -> dict[str, Any]:
     return await cache.get_or_set(clave, TTL_QUOTE, cargar)
 
 
-async def tipo_cambio(desde: str, hasta: str) -> float | None:
-    """Tipo de cambio `desde`→`hasta` usando el par sintético de Yahoo."""
-    desde = desde.upper()
-    hasta = hasta.upper()
-    if not desde or not hasta or desde == hasta:
-        return 1.0
-
-    clave = f"fx:{desde}{hasta}"
-
-    async def cargar() -> float | None:
-        try:
-            quote = await cotizacion(f"{desde}{hasta}=X")
-        except YahooError:
-            return None
-        return quote.get("precio")
-
-    return await cache.get_or_set(clave, TTL_FX, cargar)
-
-
-async def convertir(importe: float | None, desde: str | None, hasta: str) -> float | None:
-    if importe is None or not desde:
-        return None
-    desde = desde.upper()
-    if desde == hasta.upper():
-        return importe
-    # Algunas plazas cotizan en subunidades (peniques, céntimos).
-    if desde in ("GBP0", "GBX", "GBP PENCE"):
-        desde = "GBP"
-        importe = importe / 100
-    tasa = await tipo_cambio(desde, hasta)
-    if tasa is None:
-        return None
-    return importe * tasa
-
-
 # --------------------------------------------------------------------------- #
 # Histórico y ficha detallada
 # --------------------------------------------------------------------------- #
@@ -269,7 +346,7 @@ async def convertir(importe: float | None, desde: str | None, hasta: str) -> flo
 def _parsear_chart(data: dict[str, Any], simbolo: str, rango: str) -> dict[str, Any]:
     resultados = (data.get("chart") or {}).get("result") or []
     if not resultados:
-        raise YahooError(f"Sin histórico para {simbolo}")
+        raise YahooError(f"Sin histórico para {simbolo}", 404)
 
     resultado = resultados[0]
     meta = resultado.get("meta") or {}
@@ -295,10 +372,17 @@ async def historico(simbolo: str, rango: str = "1y") -> dict[str, Any]:
     clave = f"history:{simbolo.upper()}:{rango}"
 
     async def cargar() -> dict[str, Any]:
-        data = await _get_json(
-            CHART_URL.format(symbol=simbolo),
-            {"range": rango, "interval": RANGOS[rango]},
-        )
+        try:
+            data = await _get_json(
+                CHART_URL.format(symbol=simbolo),
+                {"range": rango, "interval": RANGOS[rango]},
+            )
+        except YahooError as exc:
+            if exc.sin_datos:
+                raise
+            return await _historico_yfinance(
+                simbolo, rango, period=rango, interval=RANGOS[rango]
+            )
         return _parsear_chart(data, simbolo, rango)
 
     return await cache.get_or_set(clave, TTL_HISTORY, cargar)
@@ -315,14 +399,21 @@ async def historico_desde(simbolo: str, desde: str) -> dict[str, Any]:
 
     async def cargar() -> dict[str, Any]:
         inicio = datetime.fromisoformat(desde).replace(tzinfo=timezone.utc)
-        data = await _get_json(
-            CHART_URL.format(symbol=simbolo),
-            {
-                "period1": int(inicio.timestamp()),
-                "period2": int(datetime.now(tz=timezone.utc).timestamp()),
-                "interval": "1d",
-            },
-        )
+        try:
+            data = await _get_json(
+                CHART_URL.format(symbol=simbolo),
+                {
+                    "period1": int(inicio.timestamp()),
+                    "period2": int(datetime.now(tz=timezone.utc).timestamp()),
+                    "interval": "1d",
+                },
+            )
+        except YahooError as exc:
+            if exc.sin_datos:
+                raise
+            return await _historico_yfinance(
+                simbolo, f"desde {desde}", start=desde, interval="1d"
+            )
         return _parsear_chart(data, simbolo, f"desde {desde}")
 
     return await cache.get_or_set(clave, TTL_HISTORY, cargar)
@@ -332,6 +423,34 @@ def _a_porcentaje(value: Any) -> float | None:
     """Convierte una fracción (0,213) en puntos porcentuales (21,3)."""
     numero = _num(value)
     return None if numero is None else numero * 100
+
+
+#: Campos de la ficha, en el orden en que los espera el frontend (`DatosYahoo`).
+CAMPOS_FICHA = (
+    "nombre",
+    "tipo",
+    "moneda",
+    "mercado",
+    "gestora",
+    "categoria",
+    "terPct",
+    "patrimonio",
+    "rentabilidadYtdPct",
+    "rentabilidad3aPct",
+    "rentabilidad5aPct",
+    "dividendoPct",
+    "beta",
+    "per",
+    "nav",
+    "sectores",
+    "principalesPosiciones",
+    "tiposActivo",
+)
+
+
+def ficha_vacia() -> dict[str, Any]:
+    """Ficha sin datos, con todos los campos que el frontend espera."""
+    return {campo: None for campo in CAMPOS_FICHA}
 
 
 def _ficha_sincrona(simbolo: str) -> dict[str, Any]:
@@ -344,7 +463,7 @@ def _ficha_sincrona(simbolo: str) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - yfinance lanza de todo
         info = {}
 
-    salida: dict[str, Any] = {
+    salida: dict[str, Any] = ficha_vacia() | {
         "nombre": info.get("longName") or info.get("shortName"),
         "tipo": info.get("quoteType"),
         "moneda": (info.get("currency") or "").upper() or None,
@@ -405,10 +524,17 @@ def _ficha_sincrona(simbolo: str) -> dict[str, Any]:
     return salida
 
 
+def ficha_con_datos(ficha: dict[str, Any]) -> bool:
+    """Una ficha de Yahoo sirve si trae al menos la identidad del activo."""
+    return any(ficha.get(campo) for campo in ("nombre", "tipo", "moneda"))
+
+
 async def ficha(simbolo: str) -> dict[str, Any]:
     clave = f"detail:{simbolo.upper()}"
 
     async def cargar() -> dict[str, Any]:
         return await asyncio.to_thread(_ficha_sincrona, simbolo)
 
-    return await cache.get_or_set(clave, TTL_DETAIL, cargar)
+    # Con `info` rechazado por Yahoo todo sale a `None`; cachearlo una hora
+    # dejaría la ficha vacía aunque Yahoo se recupere al minuto siguiente.
+    return await cache.get_or_set(clave, TTL_DETAIL, cargar, guardar_si=ficha_con_datos)

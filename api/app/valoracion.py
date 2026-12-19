@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 from statistics import median
 from typing import Any
 
-from . import yahoo
+from . import mercado
 from .cache import cache
 from .config import TTL_DETAIL
 from .yahoo import YahooError
@@ -137,7 +137,7 @@ def _cierre_en(fechas: list[str], valores: list[float], dia: str) -> float | Non
 
 async def _cierres_diarios(simbolo: str, desde: str) -> tuple[list[str], list[float]]:
     try:
-        datos = await yahoo.historico_desde(simbolo, desde)
+        datos = await mercado.historico_desde(simbolo, desde)
     except YahooError:
         return [], []
     fechas, valores = [], []
@@ -229,7 +229,7 @@ async def _construir(simbolo: str) -> dict[str, Any]:
 
     if cambio_fut is not None:
         fechas_fx, valores_fx = await cambio_fut
-        cambio_hoy = await yahoo.tipo_cambio(divisa_estados, divisa) or 0.0
+        cambio_hoy = await mercado.tipo_cambio(divisa_estados, divisa) or 0.0
         cambios = [_cierre_en(fechas_fx, valores_fx, dia) or cambio_hoy or None for dia in cierres]
         if any(c is None for c in cambios):
             raise ValoracionError(
